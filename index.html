@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="es" class="h-full bg-gray-900">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ArchivosYa - MVP</title>
+  
+  <!-- 1. Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!--tailwind nos permite tener un diseño responsivo y personalizable, de una manera sencilla y rápida-->
+  <!-- 2. React y ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <!--React es una librería de JavaScript para construir interfaces de usuario, y ReactDOM es el paquete que permite renderizar componentes React en el DOM del navegador.-->
+  <!-- 3. Babel (para JSX) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!--Babel es un transpilador de JavaScript que permite utilizar la sintaxis moderna de JavaScript y JSX en navegadores que no la soportan.-->
+  <!-- 4. Socket.IO (Cliente de WebSocket) -->
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <!--Socket.IO es una biblioteca que facilita la comunicación en tiempo real entre el cliente y el servidor mediante WebSockets.-->
+  <!-- Configuración de Tailwind -->
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+</head>
+<body class="h-full font-sans text-gray-200">
+  <div id="root" class="h-full"></div>
+<!-- Aquí se montará nuestra aplicación React -->
+  <script type="text/babel">
+    const { useState, useEffect, createContext, useContext, useMemo } = React;
+    const { createRoot } = ReactDOM;
+
+    
+
+    // --- Configuración Global ---
+    const API_URL = 'http://localhost:3000';
+    const WS_URL = 'http://localhost:3000';
+    // Aquí definimos las URLs base para la API REST y el servidor WebSocket.
+
+    // --- Contexto de Autenticación ---
+    const AuthContext = createContext(null);
+    // aqui almacenamos la informacion del usuario autenticado (su token, datos del usuario, etc.)
+    function AuthProvider({ children }) {
+    // aqui proveemos el contexto de autenticacion a toda la app
+      const [token, setToken] = useState(() => localStorage.getItem('authToken')); //te mantiene logueado al recargar la pagina
+    // aqui almacenamos el token de autenticacion
+      const [user, setUser] = useState(null); 
+    // aqui almacenamos la informacion del usuario autenticado
+      const [socket, setSocket] = useState(null);
+    // aqui almacenamos la informacion del socket
+
+      // Efecto para manejar el cambio de token
+      useEffect(() => { 
+        if (token) { // Si hay un token, decodificalo y establece el usuario
+          localStorage.setItem('authToken', token); // Guarda el token en localStorage para persistencia (el localstorage es un almacenamiento web que permite guardar datos en el navegador del usuario)
+          try { 
+            // Decodifica el token para obtener el usuario (simple decodificación, sin verificar firma)
+            const payload = JSON.parse(atob(token.split('.')[1])); 
+            setUser({ id: payload.sub, email: payload.email }); 
+
+            // --- Conexión WebSocket ---
+            // Desconecta cualquier socket antiguo
+            if (socket) { 
+              socket.disconnect();
+            }
+            
+            // Conecta el nuevo socket con el token
+            const newSocket = io(WS_URL, { //usamos la libreria socket.io
+              auth: {
+                token: token, //aqui enviamos el token para autenticar la conexion
+              },
+            });
+            
+            newSocket.on('connect', () => { 
+              console.log('Socket.IO Conectado:', newSocket.id); 
+            }); // Listener para la conexion exitosa
+            newSocket.on('disconnect', () => { 
+              console.log('Socket.IO Desconectado'); 
+            }); // Listener para la desconexion
+            newSocket.on('error', (error) => { 
+              console.error('Socket.IO Error:', error); 
+            }); // Listener para errores de conexion (listener se refiere a que es una funcion que "escucha" por si acaso pq dps ni ingles saben)
+            
+            setSocket(newSocket); // Actualiza el estado del socket permitiendo enviar y recibir mensajes en tiempo real.
+
+          } catch (error) { // Si el token es inválido, limpia el estado y te desconecta
+            console.error('Token inválido:', error);
+            logout();
+          }
+        } else { 
+          localStorage.removeItem('authToken'); // Si no hay token, limpia el localStorage
+          setUser(null); 
+          if (socket) { 
+            socket.disconnect(); // desconecta el socket para interrumpir la comunicacion 
+            setSocket(null); // actualiza el estado del socket
+          }
+        }
+      }, [token]); 
+
+      const login = (newToken) => { // cada vez que inicias sesion, se genera un nuevo token mediante esta funcion.
+        setToken(newToken); 
+      };
+
+      const logout = () => { // cada vez que se cierra la sesion, se elimina el token
+        setToken(null);
+      };
+
+      const authContextValue = useMemo(() => ({ // Memoriza el valor del contexto para optimizar el rendimiento
+        token,
+        user,
+        socket,
+        login,
+        logout,
+        isAuthenticated: !!token,
+      }), [token, user, socket]); // Solo se recalcula si cambian token, user o socket
+
+      return ( // Provee el contexto de autenticación a los componentes hijos
+        <AuthContext.Provider value={authContextValue}>
+          {children}
+        </AuthContext.Provider>
+      );
+    }
+
+    const useAuth = () => useContext(AuthContext); // Hook personalizado para acceder al contexto de autenticación
+    
+    // --- NUEVA FUNCIÓN HELPER ---
+    /**
+     * Verifica si un tipo MIME es de un archivo editable como texto.
+     */
+    function isTextFile(mimeType) {// Verifica si el mimeType es de un archivo de texto
+      if (!mimeType) return false; // Si no hay mimeType, retorna falso
+      
+      return mimeType.startsWith('text/') || 
+             mimeType === 'application/json' ||
+             mimeType === 'application/xml' ||
+             mimeType === 'application/javascript' ||
+             mimeType === 'application/typescript';
+    } // Retorna true si es un archivo de texto o JSON, XML, JS, TS
+
+    // --- Componente: App Principal ---
+    function App() { // Componente principal de la aplicación
+      const { isAuthenticated } = useAuth(); // Obtiene el estado de autenticación del contexto
+      const [currentPage, setCurrentPage] = useState(isAuthenticated ? 'dashboard' : 'login'); // Estado para la página actual, si esta autenticado va al dashboard, de otra forma, va al login.
+      const [editingFile, setEditingFile] = useState(null); // Estado para el editor 
+
+      useEffect(() => { // Es redundante con el estado inicial, pero maneja cambios de autenticación en tiempo real
+        if (isAuthenticated) { // Si el usuario se autentica, navega al dashboard 
+          setCurrentPage('dashboard');
+        } else {
+          setCurrentPage('login'); // Si no está autenticado, navega al login
+        }
+      }, [isAuthenticated]); 
+
+      const renderPage = () => {
+        if (editingFile) {
+          return <EditorPage file={editingFile} onBack={() => setEditingFile(null)} />;
+        } // Si hay un archivo en edición, muestra el editor
+        
+        switch (currentPage) {
+          case 'login':
+            return <LoginPage onNavigate={setCurrentPage} />; // Si la página actual es login, muestra la página de login
+          case 'register':
+            return <RegisterPage onNavigate={setCurrentPage} />; // Si la página actual es register, muestra la página de registro
+          case 'dashboard':
+          default:
+            return <DashboardPage onEditFile={setEditingFile} />; // Si la página actual es dashboard, muestra el dashboard
+        }
+      };
+
+      return (
+        <div className="flex items-center justify-center min-h-full p-4 sm:p-6 lg:p-8">
+          <div className="w-full max-w-4xl">
+            {renderPage()}
+          </div>
+        </div>
+      ); // Renderiza la página correspondiente según el estado
+    }
+
+    // --- Componente: Página de Login ---
+    function LoginPage({ onNavigate }) {
+      const [email, setEmail] = useState(''); // Estado para el email
+      const [password, setPassword] = useState(''); // Estado para la contraseña
+      const [error, setError] = useState(''); // Estado para el error de autenticación
+      const { login } = useAuth(); // Obtiene la función de login del contexto
+
+      // Función para manejar el envío del formulario de login
+
+      const handleSubmit = async (e) => { // Maneja el envío del formulario
+        e.preventDefault(); // Previene el comportamiento por defecto del formulario
+        setError(''); // Limpia cualquier error previo
+        try { // Intenta iniciar sesión con las credenciales proporcionadas
+          const response = await fetch(`${API_URL}/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password }),
+          }); 
+
+          const data = await response.json(); 
+          if (!response.ok) {
+            throw new Error(data.message || 'Error al iniciar sesión');
+          } // Si la respuesta no es OK, lanza un error con el mensaje recibido.
+          
+          login(data.access_token); // Inicia sesión con el token recibido
+          // La navegación al dashboard es automática por el AuthProvider
+        } catch (err) {
+          setError(err.message || 'Failed to fetch');
+        } // Si hay un error, actualiza el estado de error para mostrarlo en la UI
+      };
+
+      return ( // Renderiza el formulario de login
+        <AuthForm
+          title="Iniciar Sesión" // el titulo xd
+          onSubmit={handleSubmit} // Maneja el envío del formulario
+          error={error} // Muestra cualquier error de autenticación
+          submitText="Iniciar Sesión" // Botón de inicio de sesión
+        > 
+          <input
+            type="email" // Campo de email
+            value={email} // Estado del email
+            onChange={(e) => setEmail(e.target.value)} // Actualiza el estado del email
+            placeholder="Email" // Placeholder del campo (Placeholder: campo que rellena automaticamente, cuando este esta vacio)
+            className="w-full px-4 py-2 text-white bg-gray-800 border border-gray-700 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500" // Estilo del campo
+            required // Campo obligatorio
+          />
+          <input
+            type="password" // Campo de contraseña
+            value={password} // Estado de la contraseña
+            onChange={(e) => setPassword(e.target.value)} // Actualiza el estado de la contraseña
+            placeholder="Contraseña" // Placeholder del campo
+            className="w-full px-4 py-2 text-white bg-gray-800 border border-gray-700 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500" // Estilo del campo
+            required // Campo obligatorio
+          />
+          <div className="text-center">  {/* Contenedor centrado para el enlace de registro */}
+            <a
+              href="#"
+              onClick={(e) => {
+                e.preventDefault(); {/* Previene el comportamiento por defecto del enlace */}
+                onNavigate('register');
+              }}
+              className="text-sm text-indigo-400 hover:underline"
+            >
+              ¿No tienes cuenta?  Regístrate {/* Enlace para el registro */}
+            </a>
+          </div>
+        </AuthForm>
+      );
+    } // Renderiza el formulario de login
+    
+    // --- Componente: Página de Registro ---
+    function RegisterPage({ onNavigate }) {
+      const [Nombre_Usuario, setNombreUsuario] = useState(''); // Estado para el nombre de usuario
+      const [email, setEmail] = useState(''); // Estado para el email
+      const [password, setPassword] = useState(''); // Estado para la contraseña
+      const [error, setError] = useState(''); // Estado para el error
+      const { login } = useAuth(); // Obtiene la función de login del contexto
+
+      const handleSubmit = async (e) => {
+        e.preventDefault(); // Previene el comportamiento por defecto del formulario
+        setError(''); // Limpia cualquier error previo
+        try { // Intenta registrar al usuario con los datos proporcionados
+          const response = await fetch(`${API_URL}/auth/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ Nombre_Usuario, email, password }),
+          });
+
+          const data = await response.json(); 
+          if (!response.ok) {
+            throw new Error(data.message || 'Error al registrarse');
+          } // Si la respuesta no es OK, lanza un error con el mensaje recibido.
+          
+          login(data.access_token); // Inicia sesión con el token recibido
+          // La navegación es automática
+        } catch (err) { // Si hay un error, actualiza el estado de error para mostrarlo en la UI
+          setError(err.message || 'Failed to fetch');
+        }
+      };
+
+      return (
+        <AuthForm
+          title="Registrarse" // Título del formulario
+          onSubmit={handleSubmit} // Maneja el envío del formulario
+          error={error} // Muestra cualquier error de registro
+          submitText="Crear Cuenta" // Texto del botón de envío
+        >
+          <input
+            type="text" // Campo de nombre de usuario
+            value={Nombre_Usuario} // Estado del nombre de usuario
+            onChange={(e) => setNombreUsuario(e.target.value)} // Actualiza el estado del nombre de usuario
+            placeholder="Nombre de usuario" // Placeholder del campo
+            className="w-full px-4 py-2 text-white bg-gray-800 border border-gray-700 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            required 
+          />
+          <input
+            type="email" // Campo de email
+            value={email} // Estado del email
+            onChange={(e) => setEmail(e.target.value)} // Actualiza el estado del email
+            placeholder="Email" // Placeholder del campo
+            className="w-full px-4 py-2 text-white bg-gray-800 border border-gray-700 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            required
+          />
+          <input
+            type="password" // Campo de contraseña
+            value={password} // Estado de la contraseña
+            onChange={(e) => setPassword(e.target.value)} // Actualiza el estado de la contraseña
+            placeholder="Contraseña (mín. 8 caracteres)" // Placeholder del campo
+            className="w-full px-4 py-2 text-white bg-gray-800 border border-gray-700 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            required
+            minLength={8} // Longitud mínima de 8 caracteres
+          />
+          <div className="text-center">
+            <a
+              href="#"
+              onClick={(e) => {
+                e.preventDefault(); // Previene el comportamiento por defecto del enlace
+                onNavigate('login'); // Navega a la página de login
+              }}
+              className="text-sm text-indigo-400 hover:underline" // Estilo del enlace
+            >
+              ¿Ya tienes cuenta? Inicia sesión
+            </a> {/* Enlace para iniciar sesión */}
+          </div>
+        </AuthForm>
+      );
+    }
+
+    // --- Componente: Formulario de Auth (Reutilizable) ---
+    function AuthForm({ title, onSubmit, error, submitText, children }) { // Componente reutilizable para formularios de autenticación
+      return (
+        <div className="w-full max-w-md p-8 mx-auto space-y-6 bg-gray-800 rounded-lg shadow-xl">
+          <h2 className="text-3xl font-bold text-center text-white">{title}</h2> {/* Título del formulario */}
+          <form onSubmit={onSubmit} className="space-y-6"> {/* Maneja el envío del formulario */}
+            {children} {/* Campos del formulario */}
+            {error && <p className="text-sm text-center text-red-400">{error}</p>} {/* Muestra cualquier error */}
+            <button
+              type="submit" // Botón de envío
+              className="w-full px-4 py-2 font-semibold text-white bg-indigo-600 rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+            >
+              {submitText} {/* Texto del botón */}
+            </button>
+          </form>
+        </div>
+      );
+    }
+    
+    // --- Componente: Notificación (Snackbar) ---
+    function Notification({ message, type, onDismiss }) { // Componente para mostrar notificaciones temporales
+      const bgColor = type === 'error' ? 'bg-red-600' : 'bg-green-600'; // Color de fondo según el tipo de notificación
+      
+      useEffect(() => { // Efecto para auto-dismiss después de 3 segundos
+        const timer = setTimeout(onDismiss, 3000);
+        return () => clearTimeout(timer); // Limpia el temporizador al desmontar
+      }, [onDismiss]); 
+
+      return ( // Renderiza la notificación
+        <div className={`fixed bottom-5 right-5 px-6 py-3 text-white rounded-lg shadow-lg ${bgColor}`}>
+          {message} {/* Muestra el mensaje de la notificación */}
+        </div>
+      );
+    }
+
+    // --- Componente: Página Principal (Dashboard) ---
+    function DashboardPage({ onEditFile }) {
+      const { user, token, logout, socket } = useAuth(); // Obtiene datos del usuario, token, función de logout y socket del contexto
+      const [myFiles, setMyFiles] = useState([]); // Estado para los archivos propios
+      const [sharedFiles, setSharedFiles] = useState([]); // Estado para los archivos compartidos
+      const [notification, setNotification] = useState(null); // Estado para las notificaciones
+
+      const fetchData = async () => { // Función para cargar los archivos
+        try {
+          // Cargar mis archivos
+          const myFilesRes = await fetch(`${API_URL}/files/my-files`, { // Llamada a la API para obtener mis archivos
+            headers: { Authorization: `Bearer ${token}` }, // Autenticación con token
+          }); 
+          if (!myFilesRes.ok) throw new Error('Error al cargar mis archivos'); // Si la respuesta no es OK, lanza un error
+          const myFilesData = await myFilesRes.json(); // Convierte la respuesta a JSON
+          setMyFiles(myFilesData); // Actualiza el estado con los archivos propios
+
+
+          // Cargar archivos compartidos
+          const sharedFilesRes = await fetch(`${API_URL}/permissions/shared-with-me`, {
+            headers: { Authorization: `Bearer ${token}` }, // Autenticación con token
+          });
+          if (!sharedFilesRes.ok) throw new Error('Error al cargar archivos compartidos');
+          const sharedFilesData = await sharedFilesRes.json(); // Convierte la respuesta a JSON
+          setSharedFiles(sharedFilesData); // Actualiza el estado con los archivos compartidos
+
+        } catch (error) {
+          console.error(error); // Loguea el error en la consola
+          setNotification({ message: error.message, type: 'error' }); // Muestra una notificación de error
+        }
+      };
+
+      // Carga inicial y listeners de WebSocket
+      useEffect(() => {
+        if (!token || !socket) return; // Si no hay token o socket, no hace nada
+        
+        fetchData(); // Carga inicial
+
+        // Escucha cuando alguien comparte un archivo contigo
+        socket.on('newFileShared', (newFile) => { 
+          console.log('¡Notificación! Te han compartido un archivo:', newFile);
+          
+          setNotification({
+            message: `Te han compartido: ${newFile.originalName}`,
+            type: 'info',
+          });
+          
+          // ¡Vuelve a cargar la lista de archivos!
+          fetchData(); // Refresca la lista de archivos compartidos
+        });
+
+        // Limpiar listener al desmontar
+        return () => { 
+          socket.off('newFileShared');
+        };
+      }, [token, socket]);
+
+      const handleFileUpload = async (e) => { // Maneja la subida de archivos
+        const file = e.target.files[0];
+        if (!file) return; // Si no hay archivo seleccionado, no hace nada
+
+        const formData = new FormData(); // Crea un FormData para enviar el archivo
+        formData.append('file', file);
+
+        try { // Intenta subir el archivo
+          const response = await fetch(`${API_URL}/files/upload`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: formData,
+          });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.message || 'Error al subir'); // Si la respuesta no es OK, lanza un error
+          //
+          setNotification({ message: 'Archivo subido con éxito', type: 'success' });
+          fetchData(); // Refrescar la lista
+        } catch (error) { // Si hay un error, muestra una notificación
+          console.error(error);
+          setNotification({ message: error.message, type: 'error' });
+        }
+      }; 
+
+      const handleFileAction = (message, error) => {
+        if (error) { // Si hay un error, muestra una notificación de error
+          setNotification({ message: error.message, type: 'error' });
+        } else { // Si no hay error, muestra una notificación de éxito
+          setNotification({ message, type: 'success' });
+        } // Refresca la lista de archivos
+        fetchData(); // Refrescar la lista de archivos
+      };
+
+      return ( // Renderiza el dashboard
+        <div className="p-8 bg-gray-800 rounded-lg shadow-xl">
+          <div className="flex items-center justify-between pb-6 border-b border-gray-700">
+            <div> 
+              <h2 className="text-3xl font-bold text-white">ArchivosYa</h2>
+              <p className="text-gray-400">Bienvenido, {user?.email}</p>
+            </div>
+            <button
+              onClick={logout}
+              className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-md hover:bg-red-700"
+            >
+              Cerrar Sesión {/* Botón para cerrar sesión */}
+            </button>
+          </div>
+
+          <div className="mt-6">
+            <label className="px-6 py-3 text-base font-semibold text-white bg-indigo-600 rounded-md cursor-pointer hover:bg-indigo-700">
+              <span>Subir Archivo</span>
+              <input type="file" className="hidden" onChange={handleFileUpload} />
+            </label>
+          </div>
+
+          <div className="mt-8">
+            <h3 className="text-2xl font-semibold text-white">Mis Archivos</h3>
+            <FileList
+              files={myFiles}
+              onAction={handleFileAction}
+              onEditFile={onEditFile}
+              isOwner={true}
+            />
+          </div>
+          
+          <div className="mt-8">
+            <h3 className="text-2xl font-semibold text-white">Archivos Compartidos Conmigo</h3>
+            <FileList
+              files={sharedFiles}
+              onAction={handleFileAction}
+              onEditFile={onEditFile}
+              isOwner={false}
+            />
+          </div>
+
+          {notification && ( // Si hay una notificación, la muestra
+            <Notification
+              message={notification.message}
+              type={notification.type}
+              onDismiss={() => setNotification(null)}
+            />
+          )}
+        </div>
+      );
+    }
+    
+    // --- Componente: Lista de Archivos ---
+    function FileList({ files, onAction, onEditFile, isOwner }) {
+      if (!files || files.length === 0) {
+        return <p className="mt-4 text-gray-400">No se encontraron archivos.</p>;
+      } // Si no hay archivos, muestra un mensaje
+      return ( // Renderiza la lista de archivos que te pertenecen
+        <ul className="mt-4 space-y-3">
+          {files.map(file => (
+            <FileItem 
+              key={file.id} 
+              file={file} 
+              onAction={onAction} 
+              onEditFile={onEditFile}
+              isOwner={isOwner}
+            />
+          ))} {/* Mapea cada archivo a un FileItem */}
+        </ul>
+      );
+    }
+    
+    // --- Componente: Item de Archivo (con botones) ---
+    function FileItem({ file, onAction, onEditFile, isOwner }) { // Componente para cada archivo en la lista
+      const { token } = useAuth();
+      const [showShareModal, setShowShareModal] = useState(false);
+      
+      
+      // Verificamos si el archivo es editable usando nuestra función helper
+      const canEdit = isTextFile(file.mimeType); 
+      
+      const handleDelete = async () => { // Maneja la eliminación del archivo
+        if (!confirm(`¿Seguro que quieres eliminar "${file.originalName}"?`)) return;
+        try {// Intenta eliminar el archivo
+          const response = await fetch(`${API_URL}/files/${file.id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          }); // Realiza la llamada a la API para eliminar el archivo
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.message || 'Error al eliminar');
+          onAction('Archivo eliminado con éxito');
+        } catch (error) { // Si hay un error, muestra una notificación
+          onAction(null, error);
+        }
+      };
+      
+      const handleDownload = async () => { // Maneja la descarga del archivo
+         try {
+          const response = await fetch(`${API_URL}/files/${file.id}/download`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }); // Llama a la API para descargar el archivo
+          if (!response.ok) throw new Error('Error al descargar');
+          // Crea un enlace temporal para descargar el archivo
+          const blob = await response.blob();
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; // Enlace al archivo
+          a.download = file.originalName;  // Nombre del archivo
+          document.body.appendChild(a); // Añade el enlace al DOM
+          a.click(); // Inicia la descarga
+          a.remove(); // Limpia el enlace del DOM
+          window.URL.revokeObjectURL(url); // Libera la URL del objeto
+          
+        } catch (error) { // Si hay un error, muestra una notificación
+          onAction(null, error);
+        }
+      };
+
+      return (
+        <li className="flex items-center justify-between p-4 bg-gray-700 rounded-lg">
+          <span className="truncate">{file.originalName}</span>
+          <div className="flex space-x-2">
+            <button 
+              onClick={handleDownload}
+              className="px-3 py-1 text-sm text-white bg-blue-600 rounded-md hover:bg-blue-700"
+            >
+              Descargar
+            </button>
+            
+            {/* Solo mostramos el botón "Editar" si 'canEdit' es verdadero */}
+            {canEdit && (
+              <button 
+                onClick={() => onEditFile(file)} 
+                className="px-3 py-1 text-sm text-white bg-green-600 rounded-md hover:bg-green-700"
+              > {/* al hacer click en "Editar", se llama a la funcion onEditFile */}
+                Editar {/* Botón para editar el archivo */}
+              </button>
+            )}
+
+            {isOwner && ( 
+              <>
+                <button 
+                  onClick={() => setShowShareModal(true)}
+                  className="px-3 py-1 text-sm text-white bg-yellow-600 rounded-md hover:bg-yellow-700"
+                >
+                  Compartir {/* Botón para compartir el archivo */}
+                </button>
+                <button 
+                  onClick={handleDelete} // Llama a la función para eliminar el archivo
+                  className="px-3 py-1 text-sm text-white bg-red-600 rounded-md hover:bg-red-700"
+                >
+                  Eliminar {/* Botón para eliminar el archivo */}
+                </button>
+              </>
+            )}
+          </div>
+          {showShareModal && (
+            <ShareModal 
+              file={file} // Pasa el archivo al modal de compartir
+              onClose={() => setShowShareModal(false)} // Cierra el modal
+              onAction={onAction} // Maneja las acciones del modal
+            />
+          )}
+        </li>
+      );
+    }
+    
+    // --- Componente: Modal de Compartir ---
+    function ShareModal({ file, onClose, onAction }) { // Componente para compartir un archivo
+      const { token } = useAuth(); // Obtiene el token del contexto
+      const [email, setEmail] = useState(''); // Estado para el email del usuario con quien se comparte
+      const [level, setLevel] = useState('view'); // Estado para el nivel de permiso
+      const [error, setError] = useState(''); // Estado para el error
+
+      const handleSubmit = async (e) => { // Maneja el envío del formulario de compartir
+        e.preventDefault(); // Previene el comportamiento por defecto del formulario
+        setError(''); // Limpia cualquier error previo
+        try { // Intenta compartir el archivo con el usuario especificado
+          const response = await fetch(`${API_URL}/permissions/share/${file.id}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}` 
+            },
+            body: JSON.stringify({ email, level }),
+          });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.message || 'Error al compartir'); // Si la respuesta no es OK, lanza un error
+          onAction('Permiso concedido con éxito'); // Muestra una notificación de éxito
+          onClose(); // Cierra el modal
+        } catch (err) { // Si hay un error, actualiza el estado de error para mostrarlo en la UI
+          setError(err.message);
+        }
+      };
+
+      return ( 
+        <div className="fixed inset-0 z-10 flex items-center justify-center bg-black bg-opacity-75">
+          <div className="w-full max-w-md p-6 bg-gray-800 rounded-lg shadow-xl">
+            <h3 className="text-xl font-semibold text-white">Compartir "{file.originalName}"</h3>
+            <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+              <input
+                type="email" // Campo de email del usuario con quien se comparte
+                value={email} // Estado del email
+                onChange={(e) => setEmail(e.target.value)} // Actualiza el estado del email
+                placeholder="Email del usuario" // Placeholder del campo
+                className="w-full px-4 py-2 text-white bg-gray-700 border border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                required
+              />
+              <select
+                value={level} // Estado del nivel de permiso
+                onChange={(e) => setLevel(e.target.value)} // Actualiza el estado del nivel de permiso
+                className="w-full px-4 py-2 text-white bg-gray-700 border border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="view">Puede ver</option> 
+                <option value="edit">Puede editar</option>
+              </select>
+              {error && <p className="text-sm text-red-400">{error}</p>}
+              <div className="flex justify-end space-x-3">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 text-sm font-medium text-gray-300 bg-gray-600 rounded-md hover:bg-gray-500"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700"
+                >
+                  Compartir
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      );
+    }
+    
+    // --- Componente: Página del Editor ---
+    function EditorPage({ file, onBack }) { // Componente para editar archivos de texto en tiempo real
+      const { user, token, socket } = useAuth(); // Obtiene datos del usuario, token y socket del contexto
+      const [content, setContent] = useState('Cargando...'); // Estado para el contenido del archivo
+      const [status, setStatus] = useState('Conectando...'); // Estado para el estado de la conexión
+      const [notification, setNotification] = useState(null); // Estado para las notificaciones
+
+      // Cargar contenido inicial y conectar al WebSocket
+      useEffect(() => {
+        if (!socket || !token) return; // Si no hay socket o token, no hace nada
+
+        // 1. Cargar contenido inicial del archivo
+        const fetchContent = async () => { // Función para cargar el contenido del archivo
+          try {
+            const response = await fetch(`${API_URL}/files/${file.id}/download`, {
+              headers: { Authorization: `Bearer ${token}` },
+            }); // Llama a la API para descargar el archivo
+            if (!response.ok) throw new Error('Error al cargar el archivo');
+            const text = await response.text();
+            setContent(text); // Actualiza el estado con el contenido del archivo
+          } catch (error) {
+            console.error(error); // Loguea el error en la consola
+            setNotification({ message: error.message, type: 'error' });
+          } // Si hay un error, muestra una notificación
+        };
+
+        fetchContent(); // Llama a la función para cargar el contenido
+
+        // 2. Conectarse a la sala del archivo
+        console.log(`Uniendo a la sala: ${file.id}`); // Loguea la sala a la que se une
+        socket.emit('joinFileRoom', file.id); // Emite el evento para unirse a la sala del archivo
+
+        // 3. Listeners de WebSocket
+        socket.on('joinedRoom', (roomId) => { // Confirma que se unió a la sala
+          setStatus(`Conectado a la sala ${roomId}`); // Actualiza el estado de la conexión
+        });// Listener para confirmar que se unió a la sala
+
+        socket.on('fileUpdated', (newContent) => { // Escucha actualizaciones del archivo
+          console.log('Contenido recibido:', newContent); // Loguea el contenido recibido
+          setContent(newContent); // Actualiza el contenido del archivo
+          setStatus('Contenido actualizado por otro usuario'); // Actualiza el estado de la conexión
+        });
+        
+        socket.on('error', (errorMessage) => { // Escucha errores del socket
+          setNotification({ message: errorMessage, type: 'error' });
+        }); // Listener para errores del socket
+
+        // 4. Limpieza al salir
+        return () => {
+          socket.off('joinedRoom'); // Limpia los listeners al desmontar
+          socket.off('fileUpdated'); // Limpia los listeners al desmontar
+          socket.off('error'); // Limpia los listeners al desmontar
+          // (Opcional: emitir 'leaveFileRoom')
+        };
+      }, [socket, token, file.id]); // Solo se ejecuta cuando cambian socket, token o file.id
+      
+      const handleContentChange = (e) => { // Maneja los cambios en el contenido del archivo
+        const newContent = e.target.value;
+        setContent(newContent); // Actualiza el contenido del archivo
+        // Emitir el cambio a otros usuarios
+        socket.emit('editFile', { fileId: file.id, content: newContent });
+        setStatus('Editando...'); // Actualiza el estado de la conexión
+      }; // Maneja los cambios en el contenido del archivo
+      
+      const handleSave = async () => { // Maneja el guardado del archivo
+        setStatus('Guardando...');
+        try { // Intenta guardar el archivo
+          // Para guardar, creamos un nuevo objeto File a partir del texto
+          const blob = new Blob([content], { type: file.mimeType });
+          const updatedFile = new File([blob], file.originalName, { type: file.mimeType });
+// Usamos FormData para enviar el archivo
+          const formData = new FormData();
+          formData.append('file', updatedFile);
+// Llamada a la API para guardar el archivo
+          const response = await fetch(`${API_URL}/files/${file.id}`, {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${token}` },
+            body: formData,
+          }); // Llamada a la API para guardar el archivo
+          
+          const data = await response.json(); // Convierte la respuesta a JSON
+          if (!response.ok) throw new Error(data.message || 'Error al guardar'); // Si la respuesta no es OK, lanza un error
+          // Notificar a otros usuarios que el archivo ha sido guardado
+          setStatus('¡Guardado!');
+          setNotification({ message: 'Archivo guardado con éxito', type: 'success' });
+        } catch (error) { // Si hay un error, muestra una notificación
+          console.error(error);
+          setStatus('Error al guardar');
+          setNotification({ message: error.message, type: 'error' });
+        } // Maneja los cambios en el contenido del archivo
+      };
+
+      return (
+        <div className="p-8 bg-gray-800 rounded-lg shadow-xl">
+          <div className="flex items-center justify-between pb-4 border-b border-gray-700">
+            <h3 className="text-2xl font-semibold text-white truncate">
+              Editando: {file.originalName}
+            </h3>
+            <div className="flex space-x-2">
+              <button
+                onClick={handleSave}
+                className="px-4 py-2 text-sm font-medium text-white bg-green-600 rounded-md hover:bg-green-700"
+              >
+                Guardar
+              </button>
+              <button
+                onClick={onBack}
+                className="px-4 py-2 text-sm font-medium text-gray-300 bg-gray-600 rounded-md hover:bg-gray-500"
+              >
+                Volver
+              </button>
+            </div>
+          </div>
+          <p className="mt-2 text-sm text-gray-400">Estado: {status}</p>
+          <textarea
+            value={content}
+            onChange={handleContentChange}
+            className="w-full h-96 p-4 mt-4 text-white bg-gray-900 border border-gray-700 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            placeholder="Escribe aquí..."
+          />
+          {notification && (
+            <Notification
+              message={notification.message}
+              type={notification.type}
+              onDismiss={() => setNotification(null)}
+            />
+          )}
+        </div>
+      );
+    }
+
+    // --- Renderizar la App ---
+    const root = createRoot(document.getElementById('root'));
+    root.render(
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    );
+  </script>
+</body>
+</html>
